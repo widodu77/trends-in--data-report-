@@ -1,0 +1,44 @@
+DuckDB 2.0.1 {'person': 566614, 'casting': 1001414, 'film': 618022, 'film_genre': 837295}
+
+Part 1. q-error = factor between the estimate and the real size
+joins  queries  empty   median      90th        max   >=10x  too high
+all queries
+    0        9      0      3.3         8          8      0%       89%
+    1       90      0      2.9        14         49     13%       74%
+    2       90      0      2.1         9         21      8%       47%
+    3      360     41      5.1      1452       1452     38%       61%
+    4      360     41      6.6      1998       1998     42%       48%
+    5      360    105     13.3       445        445     55%       61%
+non-empty results only
+    0        9      0      3.3         8          8      0%       89%
+    1       90      0      2.9        14         49     13%       74%
+    2       90      0      2.1         9         21      8%       47%
+    3      319      0      4.3       161       1452     30%       55%
+    4      319      0      5.8        59       1998     35%       41%
+    5      255      0      5.9        89        445     36%       45%
+
+Part 2. 20 random queries with 5 joins, 12 random join orders each (ms, median of 3)
+query                            q-error  DuckDB   best  median   worst
+    Action 1950s, born 1900+          5      83     68      82      94
+    Action 1970s, born 1920+         15      81     76      86     143
+    Horror 1980s, born 1920+          3      76     72      80     158
+    Horror 2010s, born 1920+          5      66     68      89     155
+ Adventure 1980s, born 1900+          2      69     66      72     140
+     Crime 1990s, born 1960+          4      76     62      81      93
+     Drama 2010s, born 1900+         16      93     81      90     163
+     Drama 1950s, born 1900+         46     102     77      88     145
+    Comedy 2010s, born 1940+         17      93     88      97     167
+   Romance 1960s, born 1940+         26      79     68      77     155
+    Action 2010s, born 1920+          3      77     72      84     160
+    Action 1990s, born 1960+          2      83     67      80     147
+  Thriller 1990s, born 1920+          3      76     74      83     146
+     Drama 1990s, born 1900+          2      92     75      86     102
+     Drama 1980s, born 1960+         13     114     88      93     177
+  Thriller 2000s, born 1940+          8      72     71      86     146
+    Comedy 1990s, born 1900+          2      84     71      81     155
+   Western 1980s, born 1920+          2      64     63      83     147
+   Musical 2000s, born 1940+          1      71     66      73     136
+    Comedy 2000s, born 1920+          3      78     73      85     168
+DuckDB against the best random order:   median 1.07x, worst 1.32x
+median random order against DuckDB:     median 1.04x
+worst random order against DuckDB:      median 1.9x, max 2.3x

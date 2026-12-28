@@ -1,0 +1,14 @@
+step                                    estimate    real
+actors born in Paris                        10.0      10
+French films in French                       2.0      20
+their roles                                100.0     100
+their roles in French films in French        0.5      80
+
+The optimizer rounds 0.5 up to 1 row, the real size is 80.
+
+rows to look at         nested loop  hash join
+what it expects              10,000     10,001
+what happens                800,000     10,080
+
+nested_loop  2,000 result rows, 800,000 rows looked at, 142.6 ms (median of 5)
+hash_join    2,000 result rows,  10,080 rows looked at, 3.8 ms (median of 5)

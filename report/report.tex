@@ -1,0 +1,125 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[british]{babel}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{float}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+
+\graphicspath{{../experiment/results/}}
+\captionsetup{font=small, labelfont=bf}
+\setlength{\parskip}{4pt}
+\setlength{\emergencystretch}{2em}
+
+\title{\vspace{-1.2cm}\textbf{How Good Are Query Optimizers, Really?}\\[4pt]
+\large Paper project, New trends in database management systems}
+\author{Walid Ajbar, Alain Rostomyan, Arthur de Leusse, Millan Das}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\noindent This report is about the paper \emph{How Good Are Query Optimizers, Really?} by Leis et al.~\cite{leis2015}, published at VLDB in 2015. The paper looks at how databases choose the plan of a query, and finds that the weak point is guessing how many rows each step returns. We explain the idea on a small example that we built, then discuss the evaluation, the impact of the paper and its limits. At the end we add a small experiment of our own in DuckDB.
+
+\section{Problem and context}
+
+A SQL query says what we want but not how to get it, so the database has to choose which tables to join first and with which algorithm. All the valid plans return the same result, but some can be thousands of times slower than others. The query optimizer makes this choice with three parts. Plan enumeration lists the possible join orders, the cost model gives a cost to each plan, and cardinality estimation guesses the number of rows of each step. The cost model needs these row counts as its input, so when the guess is wrong the cost is wrong too, even if the rest is perfect.
+
+In 2015 this was a bit of a quiet area in research. In their retrospective~\cite{leis2025}, the authors explain that most new papers were about searching join orders faster, and that one could think the problem was solved. People who worked on real products did not agree. Guy Lohman from IBM, quoted in the same text, called the row estimates the Achilles heel of query optimization, because they can be wrong by many orders of magnitude. We think a big part of this gap came from the benchmarks. TPC-H uses generated data where values are uniform and columns are independent, and these are exactly the assumptions that optimizers make. So the paper asks three questions on real data: how good are the row estimates, how much does the cost model matter, and how many join orders do we need to check?
+
+\section{Key idea on a worked example}
+
+We built a small database with 200 actors, 400 films, 2,000 roles (10 per actor) and 10,000 reviews (25 per film). It contains two facts that feel natural but that the database does not know. Every film from France is in French, and the actors born in Paris have 8 of their 10 roles in French films. We ask for the reviews of films from France, in French, with an actor born in Paris.
+
+The optimizer uses simple statistics and the formulas of PostgreSQL given in the paper. For two conditions on the same table, it multiplies the fractions. For a join, it uses
+\[
+|T_1 \bowtie T_2| = \frac{|T_1|\,|T_2|}{\max(\mathrm{dom}(x), \mathrm{dom}(y))},
+\]
+where $\mathrm{dom}$ is the number of distinct values of the join column. Table~\ref{tab:example} compares the result with the real counts.
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabular}{llrr}
+    \toprule
+    Step & Calculation & Guess & Real \\
+    \midrule
+    Actors born in Paris & $200 \times 5\%$ & 10 & 10 \\
+    Their roles & $2{,}000 \times 10 / 200$ & 100 & 100 \\
+    Films from France, in French & $400 \times 5\% \times 10\%$ & 2 & 20 \\
+    Their roles in these films & $100 \times 2 / 400$ & 0.5 & 80 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Guessed and real number of rows in our example.}
+  \label{tab:example}
+\end{table}
+
+The last guess is rounded up to 1 row, when there are really 80. The paper calls this factor of 80 the q-error. It comes from two different mistakes. The first one is inside the film table, where the optimizer multiplies 5\% by 10\% as if the country said nothing about the language, and this gives a factor of 10. The second one is across the join, because it does not know that Paris actors prefer French films, and this adds a factor of 16. The difference between the two matters quite a lot. A small sample of the film table would fix the first one, but the second one links two tables, and no system tested in the paper could detect it. The authors call these join-crossing correlations.
+
+A wrong number would not be a problem if the plan were still good. But we still have to join with the 10,000 reviews, without an index. With one row on the left, a nested loop looks at 10,000 rows and a hash join at 10,001, so the optimizer takes the nested loop. With 80 rows, the nested loop reads all the reviews 80 times, which makes 800,000 rows against 10,080 for the hash join. We ran both in Python and measured 143~ms against 4~ms for the same 2,000 results. The optimizer took a big risk to save one row, and the paper found exactly this behaviour in PostgreSQL.
+
+\section{Evaluation}
+
+\paragraph{Method.} The authors loaded the IMDb data (21 tables, 3.6~GB) and wrote 113 queries with 3 to 16 joins, which they called the Join Order Benchmark (JOB). They collected the estimates of PostgreSQL, HyPer and three anonymous commercial systems, and compared them with the true counts. Then they modified PostgreSQL so that they could give it any row counts, for example those of another system or the true ones. The engine stays the same, so a difference in run time can only come from the row counts. We find this a really clean way to separate the parts of the optimizer.
+
+\paragraph{Row estimates.} On a single table the estimates are mostly good, with a median q-error close to 1 for all systems. With joins they get worse very fast. For PostgreSQL, 16\% of the estimates are wrong by a factor of 10 or more with one join, 32\% with two and 52\% with three. The best system still reaches 36\% with three joins. The errors are mostly too low, like in our example. On TPC-H queries the PostgreSQL estimates are good, which confirms that generated data hides the problem.
+
+\paragraph{Run time.} With its own estimates, PostgreSQL was at least 2 times slower than with the true counts for about 36\% of the queries, and more than 100 times slower for about 5\%. Two small changes removed most of this. The authors disabled nested loops without an index, and let the hash table grow while the query runs. After that, less than 4\% of the queries were more than 2 times slower, with the same bad estimates. However, when they added indexes on foreign keys, this went back up to 40\%, because the optimizer has more good plans to find but also more ways to be wrong.
+
+\paragraph{Cost model and join orders.} These two parts matter less. With the true counts, a very simple cost model that only counts rows made the queries 34\% faster than the 4,000 lines of PostgreSQL's cost model. Checking all join orders gives better plans than shortcuts, but the gain is smaller than what better row counts would bring.
+
+\paragraph{Is it convincing?} To a large extent, yes. The data is real, the queries are public and only one part changes at a time. We do have some doubts however. All run times come from PostgreSQL 9.4 on one core with the data in memory, so we do not know how the numbers would look on disk or on a parallel engine. The queries were written for the study and do not come from real users. And since the commercial systems are anonymous, nobody can repeat that part. We trust the main message, but we would not take the exact percentages as general.
+
+\section{Impact}
+
+The paper received the VLDB Test of Time Award in 2025. In the retrospective they published with it~\cite{leis2025}, the authors say that its citations per year went from 35 in 2017 to 176 in 2024. We see two main reasons for this. It gave the community a shared test, since anyone with a new idea could run JOB and compare. It also came just before machine learning became popular in databases, and guessing a number from data is a natural task for it.
+
+This started a lot of research on learned estimates, where a model is trained to guess the row counts instead of using simple formulas. Others go one step further and learn to choose the plan directly. The effect on systems is also visible. The join order optimizer of DuckDB was reworked in 2022, in a master's thesis supervised at DuckDB Labs, and JOB was used to show that the new plans produce far fewer intermediate rows~\cite{ebergen2022}.
+
+Nevertheless, learned methods have not replaced the classic ones. According to the retrospective, they give better estimates on benchmarks like JOB, but they are expensive to train, they adapt badly when the data changes, and it is hard to understand their mistakes. This is why they are still not widely used in industry. We find this quite interesting, because it means that ten years later the problem of the paper is still open.
+
+\section{Critique and outlook}
+
+First, the benchmark is small and simple. It has no GROUP BY, no outer joins and no subqueries, and many papers now use the same 113 queries, so there is a real risk that a learned method becomes good at JOB and at little else. The authors mention this risk themselves.
+
+Second, some findings depend on the benchmark. The paper insists that systems guess too low when there are more joins. In 2025 the authors report the opposite on SQLStorm, a much larger set of queries, where systems guess too high~\cite{leis2025}. So the errors are general, but their direction is not.
+
+Third, some numbers of the 2015 paper are wrong. A data handling mistake affected the part on join orders, and it was corrected in the journal version~\cite{leis2018}. For left-deep trees with all the indexes, the worst case went from 4.5 times slower than the best plan to 1,252 times slower. The authors say that the conclusions are largely unaffected, and we agree for the main message. But the 2015 paper says that left-deep trees still give reasonable performance, and with a factor of 1,252 this is harder to defend. We would advise anyone to read the journal version.
+
+For the future, we do not think that perfect estimates will come soon. The more promising direction in our opinion is to accept that guesses are wrong and to build engines that adapt during the query, like the hash table that grows in the paper. Our next step would be to repeat the experiment below on the full benchmark and with indexes, since this is where the paper saw the biggest problems.
+
+\section{Bonus: a small experiment in DuckDB}
+
+We used the four IMDb tables of the Executor lab (618,022 films, 837,295 genres, 1,001,414 roles and 566,614 people) with DuckDB 2.0.1. This is real data, but it is not the full JOB. We wrote one family of queries with 0 to 5 joins, about films of a genre and a decade with actors of a given generation. With 10 genres, 9 decades and 4 generations we get 1,269 queries, and we compared DuckDB's estimate with the real count for each of them.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figure_report.pdf}
+  \caption{Left: DuckDB expects the same number of films for every decade. Right: run time of DuckDB's plan against 12 random join orders, for 20 random queries.}
+  \label{fig:exp}
+\end{figure}
+
+The result was quite surprising. DuckDB gave only 6 different estimates for the 1,269 queries, one for each number of joins. The left of Figure~\ref{fig:exp} shows the simplest case. For any decade it expects 123,604 films, which is exactly 20\% of the table, while the real number goes from 14,607 to 160,775. This is what the paper calls a magic constant. With 3 joins or more, 34\% of the estimates were wrong by a factor of 10 or more, without counting the queries with an empty result. We did not see a clear direction in the errors, as 47\% of these estimates were too high.
+
+We then took 20 random queries with 5 joins and ran 12 random join orders for each of them. DuckDB's plan was close to the best order we found, 7\% slower in the median and 32\% slower at worst, while a bad order took up to 2.3 times longer than DuckDB. So the guesses are bad and the plans are still fine. This matches what the paper found without extra indexes, where hash joins forgive most mistakes. To be fair, our tables are small and a typical random order was only 4\% slower than DuckDB, so this is not a hard test for join ordering.
+
+\section{Conclusion}
+
+The paper shows that the main weakness of query optimizers is guessing the number of rows, and it became influential because it measured this clearly and gave others a benchmark to work with. What we take from it is that a good system should not trust its own guesses too much. Our small experiment points the same way, since DuckDB was often wrong by a factor of 10 and still ran our queries almost as fast as the best plan we found.
+
+\begin{thebibliography}{9}\small
+\setlength{\itemsep}{1pt}
+\bibitem{leis2015} V. Leis, A. Gubichev, A. Mirchev, P. Boncz, A. Kemper, T. Neumann. How Good Are Query Optimizers, Really? \emph{PVLDB} 9(3), 204--215, 2015.
+\bibitem{leis2018} V. Leis, B. Radke, A. Gubichev, A. Mirchev, P. Boncz, A. Kemper, T. Neumann. Query Optimization Through the Looking Glass, and What We Found Running the Join Order Benchmark. \emph{The VLDB Journal} 27(5), 643--668, 2018.
+\bibitem{leis2025} V. Leis, A. Gubichev, A. Mirchev, P. Boncz, A. Kemper, T. Neumann. Still Asking: How Good Are Query Optimizers, Really? \emph{PVLDB} 18(12), 5531--5536, 2025.
+\bibitem{ebergen2022} T. Ebergen. Join Order Optimization with (Almost) No Statistics. Master's thesis, Vrije Universiteit Amsterdam, 2022.
+\end{thebibliography}
+
+\end{document}
